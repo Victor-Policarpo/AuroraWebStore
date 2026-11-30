@@ -194,9 +194,20 @@ public class ProductImageService {
     }
 
     public void deleteStoredObjects(List<String> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return;
+        }
+        String bucket = awsProperties.getS3().getBucket();
         for (String key : keys) {
-            s3Client.deleteObject(DeleteObjectRequest.builder()
-                    .bucket(awsProperties.getS3().getBucket()).key(key).build());
+            if (key == null || key.isBlank()) {
+                continue;
+            }
+            try {
+                s3Client.deleteObject(DeleteObjectRequest.builder()
+                        .bucket(bucket).key(key).build());
+            } catch (RuntimeException ex) {
+                LOG.log(Level.WARNING, "Failed to delete S3 object during cleanup: " + key, ex);
+            }
         }
     }
 

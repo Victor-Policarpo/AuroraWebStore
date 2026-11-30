@@ -19,6 +19,8 @@ public interface ProductMapper {
     @Mapping(target = "status", ignore = true)
     @Mapping(target = "createdAt", ignore = true)
     @Mapping(target = "updatedAt", ignore = true)
+    @Mapping(target = "minimumSystemRequirements", ignore = true)
+    @Mapping(target = "recommendedSystemRequirements", ignore = true)
     Product toEntity(CreateProductRequest request);
 
     @Mapping(target = "categoryIds", expression = "java(product.getCategories().stream().map(com.webstore.commerce.entity.Category::getId).toList())")
@@ -32,5 +34,7 @@ public interface ProductMapper {
     @Mapping(target = "status", ignore = true)
     @Mapping(target = "createdAt", ignore = true)
     @Mapping(target = "updatedAt", ignore = true)
+    @Mapping(target = "minimumSystemRequirements", ignore = true)
+    @Mapping(target = "recommendedSystemRequirements", ignore = true)
     void updateEntity(UpdateProductRequest request, @MappingTarget Product product);
 }

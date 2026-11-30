@@ -80,6 +80,18 @@ public class IgdbService {
                         .toList()
                         : List.of();
 
+        Long steamAppId = dto.external_games() == null ? null : dto.external_games().stream()
+                .filter(external -> external != null && external.external_game_source() != null
+                        && "steam".equalsIgnoreCase(external.external_game_source().name()))
+                .map(IgdbExternalGame::uid)
+                .filter(uid -> uid != null && uid.matches("[1-9][0-9]*"))
+                .map(uid -> {
+                    try { return Long.valueOf(uid); }
+                    catch (NumberFormatException ignored) { return null; }
+                })
+                .filter(java.util.Objects::nonNull)
+                .findFirst().orElse(null);
+
         return new IgdbGetGameResponse(
                 dto.id(),
                 dto.name(),
@@ -90,7 +102,8 @@ public class IgdbService {
                 screenshotsImageIds,
                 genres,
                 platforms,
-                companies
+                companies,
+                steamAppId
         );
     }
 

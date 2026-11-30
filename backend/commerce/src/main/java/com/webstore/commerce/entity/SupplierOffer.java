@@ -13,8 +13,8 @@ import java.util.UUID;
         name = "supplier_offers",
         uniqueConstraints = {
                 @UniqueConstraint(
-                        name = "uq_supplier_offers_product_supplier",
-                        columnNames = {"product_id", "supplier_id"}
+                        name = "uq_supplier_offers_identity",
+                        columnNames = {"product_id", "supplier_id", "platform", "region", "wholesale_currency"}
                 )
         }
 )
@@ -39,6 +39,12 @@ public class SupplierOffer {
     @Column(name = "external_product_id", length = 100)
     private String externalProductId;
 
+    @Column(name = "platform", length = 100, nullable = false)
+    private String platform;
+
+    @Column(name = "region", length = 100, nullable = false)
+    private String region;
+
     @Column(name = "wholesale_price", nullable = false)
     private Long wholesalePrice;
 
@@ -56,6 +62,10 @@ public class SupplierOffer {
 
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
+
+    @Version
+    @Column(name = "version", nullable = false)
+    private Long version;
 
     @PrePersist
     protected void onCreate() {

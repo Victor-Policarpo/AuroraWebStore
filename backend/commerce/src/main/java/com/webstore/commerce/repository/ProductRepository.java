@@ -21,6 +21,10 @@ public interface ProductRepository extends JpaRepository<Product, UUID> {
 
     boolean existsByIgdbIdAndIdNot(Long igdbId, UUID id);
 
+    boolean existsBySteamAppId(Long steamAppId);
+
+    boolean existsBySteamAppIdAndIdNot(Long steamAppId, UUID id);
+
     List<Product> findAllBySteamAppIdIsNotNull();
 
     @Query("""

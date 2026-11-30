@@ -85,6 +85,16 @@ public class Product {
     @Column(name = "steam_appid", unique = true)
     private Long steamAppId;
 
+    @Column(name = "minimum_system_requirements", columnDefinition = "TEXT")
+    private String minimumSystemRequirements;
+
+    @Column(name = "recommended_system_requirements", columnDefinition = "TEXT")
+    private String recommendedSystemRequirements;
+
+    @Version
+    @Column(name = "version", nullable = false)
+    private Long version;
+
     @PrePersist
     protected void onCreate() {
         Instant now = Instant.now();

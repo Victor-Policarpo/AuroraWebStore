@@ -16,13 +16,24 @@ O projeto também prepara o domínio para evoluir a partir do catálogo: imagens
 
 - **Contas e autenticação:** cadastro de usuários com papel inicial de cliente, senha protegida com BCrypt e autenticação por token JWT.
 - **Administração do catálogo:** criação, consulta paginada, atualização parcial e mudança de estado de produtos e categorias em rotas administrativas.
-- **Estados de produto:** rascunho, ativo, inativo e sem estoque. Novos produtos são criados como rascunho.
-- **Metadados de jogos:** integração administrativa com a IGDB para pesquisar jogos e obter detalhes para um fluxo de importação. O serviço de importação existente cria um produto em rascunho, sujeito às condições codificadas atualmente.
-- **Imagens e mídia:** associação de arquivos a produtos, armazenamento no Amazon S3, listagem por URL pré-assinada e remoção de imagens. O código aceita formatos de imagem e também declara suporte a MP4/WebM.
+- **Estados de produto:** `DRAFT`, `ACTIVE`, `INACTIVE` e `OUT_OF_STOCK`. Novos produtos são criados em `DRAFT`. Os estados `DRAFT` e `INACTIVE` nunca são ativados automaticamente; a ativação manual para `ACTIVE` exige identidade comercial (`platform`, `region` e `baseCurrency` válidos) e ao menos uma oferta elegível com estoque. A transição entre `ACTIVE` e `OUT_OF_STOCK` é gerenciada automaticamente pela disponibilidade de ofertas elegíveis.
+- **Metadados de jogos:** integração administrativa com a IGDB para pesquisar jogos e obter detalhes para importação, complementada por consulta opcional à Steam Store API para requisitos mínimos e recomendados de sistema (uma falha na Steam não aborta a importação). A importação cria o produto em `DRAFT` com `platform`, `region` e `basePrice` nulos, `baseCurrency` padrão `"BRL"` e `steamAppId` preenchido quando disponível.
+- **Fornecedores e sincronização:** catálogo de fornecedores com ofertas vinculadas ao produto via `steamAppId`, considerando plataforma, região e moeda. A sincronização pode ser disparada manualmente por rota administrativa ou pelo agendador configurável, isolando falhas por fornecedor. Atualmente existem apenas clientes mock (`MOCK_A` e `MOCK_B`), habilitados por `app.suppliers.mock.enabled=true` em `dev`/`test` e `false` em `prod`; integrações reais com fornecedores ainda não estão implementadas.
+- **Precificação:** margem global configurável (entre `0` e `0.90000000`, com até 8 casas decimais) e cálculo automático do preço de venda a partir da oferta elegível mais barata. Produtos em `DRAFT` ou `INACTIVE` nunca são publicados automaticamente.
+- **Imagens e mídia:** associação de arquivos a produtos, armazenamento no Amazon S3, listagem por URL pré-assinada e remoção de imagens. O código aceita apenas imagens `image/jpeg`, `image/png` e `image/webp`; trailers são registrados apenas como URLs do YouTube em `trailer_url`, sem suporte a upload de vídeo.
 - **Contratos HTTP:** DTOs de requisição e resposta, validação de entrada, tratamento centralizado de erros e dependência OpenAPI.
 - **Persistência evolutiva:** esquema PostgreSQL gerenciado por migrações Flyway.
 
-As operações observadas de catálogo, imagens e integração IGDB são administrativas. Não foi identificada uma API pública de navegação de produtos.
+As operações observadas de catálogo, imagens, fornecedores, precificação e integração IGDB são administrativas. Não foi identificada uma API pública de navegação de produtos.
+
+### Endpoints administrativos de fornecedores e precificação
+
+Todos os endpoints abaixo exigem autenticação com autoridade `SCOPE_ADMIN`:
+
+- `POST /api/v1/admin/suppliers/sync`: dispara manualmente a sincronização de ofertas dos fornecedores ativos.
+- `GET /api/v1/admin/products/{productId}/supplier-offers`: lista as ofertas de fornecedores vinculadas ao produto informado.
+- `GET /api/v1/admin/settings/pricing`: retorna a configuração atual da margem global de precificação.
+- `PUT /api/v1/admin/settings/pricing`: atualiza a margem global de precificação (de `0` a `0.90000000`, com até 8 casas decimais).
 
 ## Modelo de domínio
 
@@ -35,7 +46,7 @@ O modelo relacional contempla:
 - **Entrega digital:** chaves de produto com estados de disponibilidade, reserva e venda.
 - **Abastecimento:** fornecedores e ofertas relacionadas a produtos.
 
-Preços e valores monetários são representados como inteiros (`BIGINT` no PostgreSQL e `Long` no modelo Java), com moeda registrada separadamente. As migrações incluem restrições para unicidade e consistência em partes importantes do domínio. A descrição completa do esquema pode ser consultada em [docs/er-diagram.md](docs/er-diagram.md).
+Preços e valores monetários são representados como inteiros (`BIGINT` no PostgreSQL e `Long` no modelo Java), com moeda registrada separadamente. As migrações incluem restrições para unicidade e consistência em partes importantes do domínio. A descrição completa do esquema pode ser consultada em [docs/database_diagram.md](docs/database_diagram.md).
 
 ## Arquitetura e tecnologias
 
@@ -52,21 +63,22 @@ O projeto adota um backend monolítico organizado em camadas. Controllers recebe
 | Mapeamento | MapStruct |
 | Imagens | AWS SDK para Amazon S3 |
 | Dados de jogos | IGDB com autenticação Twitch OAuth |
+| Requisitos e vínculo Steam | Steam Store API (requisitos de sistema opcionais na importação IGDB e vínculo de ofertas via `steamAppId`) |
 | Build e dependências | Maven |
 
 O código principal está em `backend/commerce/src/main/java/com/webstore/commerce`, dividido em `controller`, `service`, `repository`, `entity`, `dto`, `mapper`, `config`, `security`, `integration` e `exception`.
 
 ## Segurança e integrações
 
-As rotas administrativas usam autorização baseada na autoridade `SCOPE_ADMIN`. O cadastro público atribui o papel de cliente, evitando que o próprio usuário escolha privilégios elevados no contrato de cadastro. O projeto também prevê integração com credenciais externas configuradas por ambiente para banco de dados, AWS e IGDB.
+As rotas administrativas usam autorização baseada na autoridade `SCOPE_ADMIN`, incluindo as rotas de catálogo, imagens, IGDB, sincronização e ofertas de fornecedores (`/api/v1/admin/suppliers/sync`, `/api/v1/admin/products/{productId}/supplier-offers`) e configuração de precificação (`/api/v1/admin/settings/pricing`). O cadastro público atribui o papel de cliente, evitando que o próprio usuário escolha privilégios elevados no contrato de cadastro. O projeto também prevê integração com credenciais externas configuradas por ambiente para banco de dados, AWS e IGDB, além de consulta opcional à Steam Store API durante a importação de jogos (cuja indisponibilidade não interrompe a importação).
 
-O armazenamento de imagens e a persistência no banco são sistemas separados. Portanto, a consistência entre esses serviços depende de tratamento de falhas na aplicação. As integrações comerciais de pagamento, e-mail e APIs de fornecedores não estão demonstradas como fluxos implementados neste repositório.
+O armazenamento de imagens e a persistência no banco são sistemas separados. Portanto, a consistência entre esses serviços depende de tratamento de falhas na aplicação. A integração com fornecedores conta apenas com clientes mock (`MOCK_A` e `MOCK_B`), controlados por `app.suppliers.mock.enabled` (`true` em `dev`/`test` e `false` em `prod`); integrações reais com fornecedores, pagamento e e-mail ainda não estão implementadas neste repositório.
 
 ## Estado e limites atuais
 
-O AuroraWebStore está em construção. No estado observado, há fundamentos de autenticação, administração de catálogo, mídia e pesquisa/importação de dados de jogos. O modelo de dados prevê uma operação de loja mais ampla, mas o repositório não contém, até onde foi identificado, frontend nem APIs de cliente para catálogo público, carrinho, checkout, pagamentos, cupons, gestão de fornecedores ou entrega de chaves.
+O AuroraWebStore está em construção. No estado observado, há fundamentos de autenticação, administração de catálogo, mídia, pesquisa/importação de dados de jogos (IGDB + enriquecimento opcional via Steam Store API), sincronização de ofertas de fornecedores (com clientes mock) e precificação por margem. O modelo de dados prevê uma operação de loja mais ampla, mas atualmente estão fora do escopo implementado: frontend, APIs públicas de catálogo para clientes, carrinho, checkout, pagamentos, cupons, entrega de chaves, e-mail e **integrações reais com fornecedores** (apenas clientes mock `MOCK_A` e `MOCK_B` existem no código).
 
-A importação IGDB presente no working tree ainda tem decisões fixas de categoria, plataforma, região e preço, e requer a categoria esperada para concluir. Ela deve ser tratada como fluxo inicial, ainda sujeito a refinamento, e não como importador comercial genérico. O README descreve capacidades identificadas no código, sem afirmar que integrações externas foram validadas em ambiente real.
+A importação IGDB cria o produto em `DRAFT` com `platform`, `region` e `basePrice` nulos, `baseCurrency` padrão `"BRL"` e vínculo opcional com `steamAppId`, dependendo do tipo de produto `GAME` configurado. Os estados `DRAFT` e `INACTIVE` nunca são ativados automaticamente: a ativação manual exige identidade comercial definida e oferta elegível com estoque, enquanto `ACTIVE` ↔ `OUT_OF_STOCK` é gerenciado pela disponibilidade de ofertas elegíveis. O fluxo deve ser tratado como importador inicial, ainda sujeito a refinamento, e não como importador comercial genérico. O README descreve capacidades identificadas no código, sem afirmar que integrações externas foram validadas em ambiente real.
 
 ## Organização do repositório
 
@@ -75,14 +87,12 @@ A importação IGDB presente no working tree ainda tem decisões fixas de catego
 ├── backend/
 │   └── commerce/       # Aplicação Spring Boot, migrações e testes
 └── docs/
-    └── er-diagram.md   # Visão relacional do domínio
+    └── database_diagram.md   # Visão relacional do domínio
 ```
 
 ## Documentação relacionada
 
-- [Relatório de análise do projeto](docs/relatorio-projeto.md)
-- [Diagrama e regras do modelo de dados](docs/er-diagram.md)
-- A base de conhecimento e as decisões registradas no Obsidian foram consultadas durante a análise; esse material permanece no vault do projeto, fora deste repositório.
+- [Diagrama e regras do modelo de dados](docs/database_diagram.md)
 
 ## Público e objetivo
 

@@ -12,6 +12,7 @@ public record IgdbGame(
         List<IgdbVideo> videos,
         List<IgdbNamedResponse> genres,
         List<IgdbNamedResponse> platforms,
-        List<IgdbInvolvedCompany> involved_companies
+        List<IgdbInvolvedCompany> involved_companies,
+        List<IgdbExternalGame> external_games
 
 ) {}

@@ -98,6 +98,22 @@ class IgdbClientTest {
     }
 
     @Test
+    @DisplayName("Should request external game source names and UIDs for Steam matching")
+    void getGameRequestsExternalGameSourceAndUid() {
+        server.expect(requestTo(GAMES_URL))
+                .andExpect(content().string(containsString("external_games.uid")))
+                .andExpect(content().string(containsString("external_games.external_game_source.name")))
+                .andRespond(withSuccess("""
+                        [{"id":44,"name":"Sample","external_games":[
+                          {"uid":"730","external_game_source":{"name":"Steam"}},
+                          {"uid":"gog-123","external_game_source":{"name":"GOG"}}]}]
+                        """, MediaType.APPLICATION_JSON));
+
+        assertEquals("730", client.getGame(44L).external_games().getFirst().uid());
+        server.verify();
+    }
+
+    @Test
     @DisplayName("Should return an empty list for a legitimate empty response")
     void returnsEmptyListForEmptyResponse() {
         server.expect(ExpectedCount.once(), requestTo(GAMES_URL))

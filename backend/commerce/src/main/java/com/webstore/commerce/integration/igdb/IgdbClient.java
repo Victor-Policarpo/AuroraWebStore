@@ -84,7 +84,9 @@ public class IgdbClient {
                 platforms.name,
                 involved_companies.company.name,
                 involved_companies.developer,
-                involved_companies.publisher;
+                involved_companies.publisher,
+                external_games.uid,
+                external_games.external_game_source.name;
                 where id = %d;
                 """.formatted(igdbId);
         try {

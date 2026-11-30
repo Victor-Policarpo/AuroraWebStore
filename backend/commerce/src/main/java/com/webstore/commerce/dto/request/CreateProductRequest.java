@@ -41,7 +41,6 @@ public record CreateProductRequest(
         @PositiveOrZero(message = "This field must be zero or a positive number.")
         Long basePrice,
 
-        @NotBlank(message = "This field is required and cannot be left blank.")
         @Size(max = 3, message = "This field must contain at most 3 characters.")
         @Pattern(regexp = "^(BRL|USD|EUR)$", message = "Currency must be one of: BRL, USD, EUR.")
         String baseCurrency,

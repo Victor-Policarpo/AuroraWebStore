@@ -13,9 +13,11 @@ class MockSupplierClientTest {
 
         assertEquals("MOCK_A", supplierA.supplierCode());
         assertEquals("MOCK_B", supplierB.supplierCode());
-        assertNotEquals(supplierA.fetchOffers().getFirst().wholesalePrice(),
-                supplierB.fetchOffers().getFirst().wholesalePrice());
-        assertEquals(0, supplierA.fetchOffers().get(1).stockQuantity());
-        assertTrue(supplierB.fetchOffers().get(1).stockQuantity() > 0);
+        assertTrue(supplierA.fetchOffers().complete());
+        assertTrue(supplierB.fetchOffers().complete());
+        assertNotEquals(supplierA.fetchOffers().offers().getFirst().wholesalePrice(),
+                supplierB.fetchOffers().offers().getFirst().wholesalePrice());
+        assertEquals(0, supplierA.fetchOffers().offers().get(1).stockQuantity());
+        assertTrue(supplierB.fetchOffers().offers().get(1).stockQuantity() > 0);
     }
 }

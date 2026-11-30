@@ -1,14 +1,19 @@
 package com.webstore.commerce.service;
 
+import com.webstore.commerce.dto.supplier.SupplierSyncResult;
 import com.webstore.commerce.entity.Category;
 import com.webstore.commerce.entity.Product;
 import com.webstore.commerce.entity.ProductType;
 import com.webstore.commerce.entity.enums.ProductStatus;
 import com.webstore.commerce.exception.errors.BadRequestException;
+import com.webstore.commerce.exception.errors.ExternalApiException;
 import com.webstore.commerce.exception.errors.ResourceAlreadyExistsException;
 import com.webstore.commerce.exception.errors.ResourceNotFoundException;
 import com.webstore.commerce.integration.igdb.IgdbService;
+import com.webstore.commerce.integration.igdb.dto.IgdbCompanyResponse;
 import com.webstore.commerce.integration.igdb.dto.IgdbGetGameResponse;
+import com.webstore.commerce.integration.steam.SteamService;
+import com.webstore.commerce.integration.steam.dto.SteamSystemRequirements;
 import com.webstore.commerce.repository.CategoryRepository;
 import com.webstore.commerce.repository.ProductRepository;
 import com.webstore.commerce.repository.ProductTypeRepository;
@@ -35,13 +40,15 @@ class ProductImportServiceTest {
     @Mock ProductImageService productImageService;
     @Mock IgdbImageDownloader downloader;
     @Mock PlatformTransactionManager transactionManager;
+    @Mock SteamService steamService;
+    @Mock SupplierService supplierService;
     ProductImportService service;
 
     @BeforeEach void setup() {
         service = new ProductImportService(igdbService, productRepository, categoryRepository,
-                productTypeRepository, productImageService, downloader, transactionManager);
-        when(transactionManager.getTransaction(any(TransactionDefinition.class))).thenReturn(mock(TransactionStatus.class));
-        when(productRepository.saveAndFlush(any(Product.class))).thenAnswer(i -> i.getArgument(0));
+                productTypeRepository, productImageService, downloader, transactionManager, steamService, supplierService);
+        lenient().when(transactionManager.getTransaction(any(TransactionDefinition.class))).thenReturn(mock(TransactionStatus.class));
+        lenient().when(productRepository.saveAndFlush(any(Product.class))).thenAnswer(i -> i.getArgument(0));
     }
     private IgdbGetGameResponse game() {
         return new IgdbGetGameResponse(44L, "Sample Game", "A valid summary", null,
@@ -61,8 +68,9 @@ class ProductImportServiceTest {
         assertEquals(ProductStatus.DRAFT, result.status());
         assertEquals(List.of("RPG"), result.categoriesAssociated());
         assertEquals(List.of("Mystery"), result.unmatchedGenres());
-        verify(productRepository).saveAndFlush(argThat(p -> p.getBasePrice() == null && p.getBaseCurrency() == null
+        verify(productRepository).saveAndFlush(argThat(p -> p.getBasePrice() == null && "BRL".equals(p.getBaseCurrency())
                 && p.getPlatform() == null && p.getRegion() == null && p.getSteamAppId() == null));
+        verifyNoInteractions(steamService, supplierService);
     }
     @Test void rejectsDuplicateBeforeIgdbCall() {
         when(productRepository.existsByIgdbId(44L)).thenReturn(true);
@@ -84,6 +92,61 @@ class ProductImportServiceTest {
         assertThrows(BadRequestException.class, () -> service.importGame(44L));
     }
 
+    @Test void importsSteamRequirementsAndSynchronizesOffersWithoutActivatingIncompleteCommercialProduct() {
+        when(productRepository.existsByIgdbId(44L)).thenReturn(false);
+        when(productRepository.existsBySlug("sample-game")).thenReturn(false);
+        var metadata = new IgdbGetGameResponse(44L, "Sample Game", "A valid summary", null,
+                null, List.of(), List.of(), List.of(), List.of(), List.of(), 1234L);
+        when(igdbService.getGame(44L)).thenReturn(metadata);
+        when(productTypeRepository.findByName("GAME")).thenReturn(Optional.of(type(true)));
+        when(steamService.getSystemRequirements(1234L)).thenReturn(new SteamSystemRequirements("minimum", "recommended"));
+        when(supplierService.synchronizeProduct(any())).thenReturn(new SupplierSyncResult(1, List.of()));
+        var result = service.importGame(44L);
+        verify(productRepository).saveAndFlush(argThat(p -> p.getSteamAppId().equals(1234L)
+                && p.getMinimumSystemRequirements().equals("minimum")
+                && p.getRecommendedSystemRequirements().equals("recommended")
+                && p.getStatus() == ProductStatus.DRAFT));
+        verify(supplierService).synchronizeProduct(any());
+        assertEquals(1, result.supplierOffersSaved());
+        assertEquals(ProductStatus.DRAFT, result.status());
+    }
+
+    @Test void steamFailureDoesNotBlockProductOrSupplierImport() {
+        when(productRepository.existsByIgdbId(44L)).thenReturn(false);
+        when(productRepository.existsBySlug("sample-game")).thenReturn(false);
+        var metadata = new IgdbGetGameResponse(44L, "Sample Game", "A valid summary", null,
+                null, List.of(), List.of(), List.of(), List.of(), List.of(), 1234L);
+        when(igdbService.getGame(44L)).thenReturn(metadata);
+        when(productTypeRepository.findByName("GAME")).thenReturn(Optional.of(type(true)));
+        when(steamService.getSystemRequirements(1234L)).thenThrow(new ExternalApiException("unavailable"));
+        when(supplierService.synchronizeProduct(any())).thenReturn(new SupplierSyncResult(0, 0, List.of()));
+
+        var result = service.importGame(44L);
+
+        assertEquals("Steam requirements consultation failed", result.steamFailure());
+        assertEquals(ProductStatus.DRAFT, result.status());
+        verify(supplierService).synchronizeProduct(argThat(p -> p.getSteamAppId().equals(1234L)
+                && p.getMinimumSystemRequirements() == null));
+    }
+
+    @Test void supplierSynchronizationFailureAfterCommitDoesNotFailTheImport() {
+        when(productRepository.existsByIgdbId(44L)).thenReturn(false);
+        when(productRepository.existsBySlug("sample-game")).thenReturn(false);
+        var metadata = new IgdbGetGameResponse(44L, "Sample Game", "A valid summary", null,
+                null, List.of(), List.of(), List.of(), List.of(), List.of(), 1234L);
+        when(igdbService.getGame(44L)).thenReturn(metadata);
+        when(productTypeRepository.findByName("GAME")).thenReturn(Optional.of(type(true)));
+        when(steamService.getSystemRequirements(1234L)).thenReturn(new SteamSystemRequirements("minimum", "recommended"));
+        when(supplierService.synchronizeProduct(any())).thenThrow(new IllegalStateException("supplier down"));
+
+        var result = service.importGame(44L);
+
+        assertEquals("Supplier offer synchronization failed", result.supplierSyncFailure());
+        assertEquals(0, result.supplierOffersSaved());
+        assertEquals(ProductStatus.DRAFT, result.status());
+        verify(productRepository).saveAndFlush(any(Product.class));
+    }
+
     @Test void capsImagesAtTwelveAndPreservesCoverArtworkAndScreenshotPriority() {
         when(productRepository.existsByIgdbId(44L)).thenReturn(false);
         when(productRepository.existsBySlug("sample-game")).thenReturn(false);
@@ -93,7 +156,6 @@ class ProductImportServiceTest {
                 List.of(), List.of(), List.of());
         when(igdbService.getGame(44L)).thenReturn(metadata);
         when(productTypeRepository.findByName("GAME")).thenReturn(Optional.of(type(true)));
-        when(categoryRepository.findByNameInAndActiveTrue(anyCollection())).thenReturn(List.of());
         when(downloader.download(anyString(), anyString())).thenAnswer(i ->
                 new IgdbImageDownloader.DownloadedImage(new byte[]{1}, "image/jpeg", i.getArgument(0) + ".jpg"));
         when(productImageService.uploadImportedImage(any(), anyString(), anyString(), any(), anyInt()))
@@ -142,13 +204,89 @@ class ProductImportServiceTest {
                 "cover", List.of(), List.of(), List.of(), List.of(), List.of());
         when(igdbService.getGame(44L)).thenReturn(metadata);
         when(productTypeRepository.findByName("GAME")).thenReturn(Optional.of(type(true)));
-        when(categoryRepository.findByNameInAndActiveTrue(anyCollection())).thenReturn(List.of());
         when(downloader.download("cover", "t_1080p"))
                 .thenReturn(new IgdbImageDownloader.DownloadedImage(new byte[]{1}, "image/jpeg", "cover.jpg"));
         when(productImageService.uploadImportedImage(any(), anyString(), anyString(), any(), anyInt())).thenReturn("s3/cover");
         doThrow(new IllegalStateException("commit failed")).when(transactionManager).commit(any());
         assertThrows(IllegalStateException.class, () -> service.importGame(44L));
         verify(productImageService).deleteStoredObjects(List.of("s3/cover"));
+    }
+
+    @Test void unexpectedRuntimeExceptionFromSteamDoesNotBlockImport() {
+        when(productRepository.existsByIgdbId(44L)).thenReturn(false);
+        when(productRepository.existsBySteamAppId(1234L)).thenReturn(false);
+        when(productRepository.existsBySlug("sample-game")).thenReturn(false);
+        var metadata = new IgdbGetGameResponse(44L, "Sample Game", "A valid summary", null,
+                null, List.of(), List.of(), List.of(), List.of(), List.of(), 1234L);
+        when(igdbService.getGame(44L)).thenReturn(metadata);
+        when(productTypeRepository.findByName("GAME")).thenReturn(Optional.of(type(true)));
+        when(steamService.getSystemRequirements(1234L)).thenThrow(new IllegalStateException("unexpected parse error"));
+        when(supplierService.synchronizeProduct(any())).thenReturn(new SupplierSyncResult(0, 0, List.of()));
+
+        var result = service.importGame(44L);
+
+        assertEquals("Steam requirements consultation failed", result.steamFailure());
+        assertEquals(ProductStatus.DRAFT, result.status());
+        verify(productRepository).saveAndFlush(argThat(p -> p.getSteamAppId().equals(1234L)
+                && p.getMinimumSystemRequirements() == null
+                && p.getRecommendedSystemRequirements() == null
+                && p.getStatus() == ProductStatus.DRAFT));
+        verify(supplierService).synchronizeProduct(any(Product.class));
+    }
+
+    @Test void setsBrandToNullWhenCompaniesIsNull() {
+        when(productRepository.existsByIgdbId(44L)).thenReturn(false);
+        when(productRepository.existsBySlug("sample-game")).thenReturn(false);
+        var metadata = new IgdbGetGameResponse(44L, "Sample Game", "A valid summary", null,
+                null, List.of(), List.of(), List.of(), List.of(), null);
+        when(igdbService.getGame(44L)).thenReturn(metadata);
+        when(productTypeRepository.findByName("GAME")).thenReturn(Optional.of(type(true)));
+
+        service.importGame(44L);
+
+        verify(productRepository).saveAndFlush(argThat(p -> p.getBrand() == null && p.getStatus() == ProductStatus.DRAFT));
+    }
+
+    @Test void truncatesLongSlugNameBrandAndIgnoresOversizedTrailerUrl() {
+        String longName = "a".repeat(300);
+        String longBrand = "B".repeat(150);
+        String longTrailerUrl = "https://youtube.test/watch?v=" + "x".repeat(500);
+        String truncatedBase = "a".repeat(255);
+        String collidedWithId = "a".repeat(252) + "-44";
+        String expectedSlug = "a".repeat(250) + "-44-2";
+
+        when(productRepository.existsByIgdbId(44L)).thenReturn(false);
+        when(productRepository.existsBySlug(truncatedBase)).thenReturn(true);
+        when(productRepository.existsBySlug(collidedWithId)).thenReturn(true);
+        when(productRepository.existsBySlug(expectedSlug)).thenReturn(false);
+        var metadata = new IgdbGetGameResponse(44L, longName, "A valid summary", longTrailerUrl,
+                null, List.of(), List.of(), List.of(), List.of(),
+                List.of(new IgdbCompanyResponse(longBrand, true, false)));
+        when(igdbService.getGame(44L)).thenReturn(metadata);
+        when(productTypeRepository.findByName("GAME")).thenReturn(Optional.of(type(true)));
+
+        service.importGame(44L);
+
+        verify(productRepository).saveAndFlush(argThat(p ->
+                expectedSlug.equals(p.getSlug())
+                        && p.getSlug().length() <= 255
+                        && p.getName().length() == 200
+                        && p.getBrand().length() == 100
+                        && p.getTrailerUrl() == null
+                        && p.getStatus() == ProductStatus.DRAFT));
+    }
+
+    @Test void rejectsDuplicateSteamAppIdBeforeSteamAndImageDownload() {
+        when(productRepository.existsByIgdbId(44L)).thenReturn(false);
+        when(productRepository.existsBySteamAppId(1234L)).thenReturn(true);
+        var metadata = new IgdbGetGameResponse(44L, "Sample Game", "A valid summary", null,
+                "cover", List.of("art1"), List.of("shot1"), List.of("RPG"), List.of(), List.of(), 1234L);
+        when(igdbService.getGame(44L)).thenReturn(metadata);
+
+        assertThrows(ResourceAlreadyExistsException.class, () -> service.importGame(44L));
+
+        verifyNoInteractions(steamService, downloader, productImageService, supplierService);
+        verify(productRepository, never()).saveAndFlush(any());
     }
 
 }
