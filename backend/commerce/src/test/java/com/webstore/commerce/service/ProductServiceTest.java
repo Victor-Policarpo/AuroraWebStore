@@ -11,6 +11,7 @@ import com.webstore.commerce.entity.enums.ProductStatus;
 import com.webstore.commerce.exception.errors.BadRequestException;
 import com.webstore.commerce.exception.errors.ResourceAlreadyExistsException;
 import com.webstore.commerce.exception.errors.ResourceNotFoundException;
+import com.webstore.commerce.exception.errors.ResourceStateConflictException;
 import com.webstore.commerce.mapper.ProductMapper;
 import com.webstore.commerce.repository.CategoryRepository;
 import com.webstore.commerce.repository.ProductRepository;
@@ -48,13 +49,16 @@ class ProductServiceTest {
     @Mock
     private ProductTypeRepository productTypeRepository;
 
+    @Mock
+    private ProductPricingService pricingService;
+
     private ProductService productService;
 
     @BeforeEach
     void setUp() {
         ProductMapper productMapper = Mappers.getMapper(ProductMapper.class);
         productService = new ProductService(
-                productRepository, categoryRepository, productTypeRepository, productMapper);
+                productRepository, categoryRepository, productTypeRepository, productMapper, pricingService);
     }
 
     @Test
@@ -94,6 +98,17 @@ class ProductServiceTest {
         CreateProductRequest dto = createRequest(123L);
         when(productRepository.existsBySlug(dto.slug())).thenReturn(false);
         when(productRepository.existsByIgdbId(123L)).thenReturn(true);
+
+        assertThrows(ResourceAlreadyExistsException.class, () -> productService.create(dto));
+        verify(productRepository, never()).save(any(Product.class));
+    }
+
+    @Test
+    @DisplayName("Should reject duplicated Steam App ID on creation")
+    void createProductThrowsExceptionWhenSteamAppIdExists() {
+        CreateProductRequest dto = createRequest(null, 777L);
+        when(productRepository.existsBySlug(dto.slug())).thenReturn(false);
+        when(productRepository.existsBySteamAppId(777L)).thenReturn(true);
 
         assertThrows(ResourceAlreadyExistsException.class, () -> productService.create(dto));
         verify(productRepository, never()).save(any(Product.class));
@@ -209,6 +224,50 @@ class ProductServiceTest {
     }
 
     @Test
+    @DisplayName("Should throw conflict when updated Steam App ID belongs to another product")
+    void updateProductThrowsExceptionWhenSteamAppIdConflicts() {
+        UUID id = UUID.randomUUID();
+        Product product = product(id, ProductStatus.DRAFT);
+        when(productRepository.findById(id)).thenReturn(Optional.of(product));
+        when(productRepository.existsBySteamAppIdAndIdNot(777L, id)).thenReturn(true);
+
+        assertThrows(ResourceAlreadyExistsException.class, () -> productService.update(
+                id, new UpdateProductRequest(null, null, null, null, null, null,
+                        null, null, null, 777L, null, null)));
+        verify(productRepository, never()).save(any(Product.class));
+    }
+
+    @Test
+    @DisplayName("Should reject a manual price for an automatically priced product")
+    void updateProductRejectsManualPriceForAutomaticallyPricedProduct() {
+        UUID id = UUID.randomUUID();
+        Product product = product(id, ProductStatus.ACTIVE);
+        when(productRepository.findById(id)).thenReturn(Optional.of(product));
+        when(pricingService.hasCommercialIdentity(product)).thenReturn(true);
+
+        assertThrows(BadRequestException.class, () -> productService.update(
+                id, new UpdateProductRequest(null, null, null, null, null, null,
+                        50_000L, null, null, null, null, null)));
+        verify(productRepository, never()).save(any(Product.class));
+    }
+
+    @Test
+    @DisplayName("Should allow a manual price on a draft product")
+    void updateProductAllowsManualPriceForDraftProduct() {
+        UUID id = UUID.randomUUID();
+        Product product = product(id, ProductStatus.DRAFT);
+        when(productRepository.findById(id)).thenReturn(Optional.of(product));
+        when(productRepository.save(any(Product.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        ProductResponse response = productService.update(
+                id, new UpdateProductRequest(null, null, null, null, null, null,
+                        50_000L, null, null, null, null, null));
+
+        assertEquals(50_000L, response.basePrice());
+        verify(pricingService, never()).repriceProducts(any());
+    }
+
+    @Test
     @DisplayName("Should throw not found when changing to a nonexistent category")
     void updateProductThrowsExceptionWhenCategoryDoesNotExist() {
         UUID id = UUID.randomUUID();
@@ -287,19 +346,91 @@ class ProductServiceTest {
     }
 
     @Test
-    @DisplayName("Should update product status through the dedicated operation")
-    void updateStatusSetsRequestedStatus() {
+    @DisplayName("Should delegate activation to the pricing service")
+    void updateStatusActivatesThroughPricingService() {
         UUID id = UUID.randomUUID();
         Product product = product(id, ProductStatus.DRAFT);
         when(productRepository.findById(id)).thenReturn(Optional.of(product));
-        when(productRepository.save(any(Product.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        doAnswer(invocation -> {
+            Product target = invocation.getArgument(0);
+            target.setStatus(ProductStatus.ACTIVE);
+            return null;
+        }).when(pricingService).activateManually(product);
 
         ProductResponse response = productService.updateStatus(
                 id, new UpdateProductStatusRequest(ProductStatus.ACTIVE));
 
         assertEquals(ProductStatus.ACTIVE, product.getStatus());
         assertEquals(ProductStatus.ACTIVE, response.status());
-        verify(productRepository).save(product);
+        verify(pricingService).activateManually(product);
+        verify(productRepository, never()).save(any(Product.class));
+    }
+
+    @Test
+    @DisplayName("Should reject manual OUT_OF_STOCK while an eligible offer exists")
+    void updateStatusRejectsManualOutOfStockWithEligibleOffer() {
+        UUID id = UUID.randomUUID();
+        Product product = product(id, ProductStatus.ACTIVE);
+        when(productRepository.findById(id)).thenReturn(Optional.of(product));
+        when(pricingService.hasCommercialIdentity(product)).thenReturn(true);
+        when(pricingService.hasEligibleOffer(product)).thenReturn(true);
+
+        assertThrows(ResourceStateConflictException.class, () -> productService.updateStatus(
+                id, new UpdateProductStatusRequest(ProductStatus.OUT_OF_STOCK)));
+
+        assertEquals(ProductStatus.ACTIVE, product.getStatus());
+        assertEquals(100L, product.getBasePrice());
+        verify(productRepository, never()).save(any(Product.class));
+    }
+
+    @Test
+    @DisplayName("Should reject manual OUT_OF_STOCK from DRAFT when commercial identity is incomplete")
+    void updateStatusRejectsManualOutOfStockWithoutCommercialIdentity() {
+        UUID id = UUID.randomUUID();
+        Product product = product(id, ProductStatus.DRAFT);
+        product.setPlatform(null);
+        product.setRegion(null);
+        when(productRepository.findById(id)).thenReturn(Optional.of(product));
+        when(pricingService.hasCommercialIdentity(product)).thenReturn(false);
+
+        assertThrows(ResourceStateConflictException.class, () -> productService.updateStatus(
+                id, new UpdateProductStatusRequest(ProductStatus.OUT_OF_STOCK)));
+
+        assertEquals(ProductStatus.DRAFT, product.getStatus());
+        verify(pricingService, never()).hasEligibleOffer(any());
+        verify(productRepository, never()).save(any(Product.class));
+    }
+
+    @Test
+    @DisplayName("Should allow OUT_OF_STOCK and clear the price when no eligible offer exists")
+    void updateStatusAllowsOutOfStockWithoutEligibleOffer() {
+        UUID id = UUID.randomUUID();
+        Product product = product(id, ProductStatus.ACTIVE);
+        when(productRepository.findById(id)).thenReturn(Optional.of(product));
+        when(pricingService.hasCommercialIdentity(product)).thenReturn(true);
+        when(pricingService.hasEligibleOffer(product)).thenReturn(false);
+        when(productRepository.save(any(Product.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        ProductResponse response = productService.updateStatus(
+                id, new UpdateProductStatusRequest(ProductStatus.OUT_OF_STOCK));
+
+        assertEquals(ProductStatus.OUT_OF_STOCK, response.status());
+        assertNull(product.getBasePrice());
+    }
+
+    @Test
+    @DisplayName("Should clear the price when moving a product back to DRAFT")
+    void updateStatusToDraftClearsPrice() {
+        UUID id = UUID.randomUUID();
+        Product product = product(id, ProductStatus.ACTIVE);
+        when(productRepository.findById(id)).thenReturn(Optional.of(product));
+        when(productRepository.save(any(Product.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        ProductResponse response = productService.updateStatus(
+                id, new UpdateProductStatusRequest(ProductStatus.DRAFT));
+
+        assertEquals(ProductStatus.DRAFT, response.status());
+        assertNull(product.getBasePrice());
     }
 
     @Test
@@ -313,9 +444,13 @@ class ProductServiceTest {
     }
 
     private CreateProductRequest createRequest(Long igdbId) {
+        return createRequest(igdbId, null);
+    }
+
+    private CreateProductRequest createRequest(Long igdbId, Long steamAppId) {
         return new CreateProductRequest(
                 CATEGORY_ID, PRODUCT_TYPE_ID, "Cyberpunk 2077", "A role-playing game", "cyberpunk-2077",
-                "CD Projekt", "PC", "GLOBAL", 24999L, "BRL", igdbId, null);
+                "CD Projekt", "PC", "GLOBAL", 24999L, "BRL", igdbId, steamAppId);
     }
 
     private Category category(UUID id) {

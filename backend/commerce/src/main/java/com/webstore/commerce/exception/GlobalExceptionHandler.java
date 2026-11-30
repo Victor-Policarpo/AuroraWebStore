@@ -8,12 +8,14 @@ import com.webstore.commerce.exception.errors.ExternalApiException;
 import com.webstore.commerce.exception.errors.ExternalApiRateLimitException;
 import com.webstore.commerce.exception.errors.ResourceAlreadyExistsException;
 import com.webstore.commerce.exception.errors.ResourceNotFoundException;
-import com.webstore.commerce.exception.errors.SupplierConfigurationException;
+import com.webstore.commerce.exception.errors.ResourceStateConflictException;
+import jakarta.persistence.OptimisticLockException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.context.MessageSourceResolvable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.validation.FieldError;
 import org.springframework.validation.method.ParameterValidationResult;
 import org.springframework.web.bind.MissingServletRequestParameterException;
@@ -167,16 +169,28 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(err);
     }
 
-    @ExceptionHandler(SupplierConfigurationException.class)
-    public ResponseEntity<StandardError> supplierConfiguration(SupplierConfigurationException e,
-                                                                 HttpServletRequest request) {
+    @ExceptionHandler(ResourceStateConflictException.class)
+    public ResponseEntity<StandardError> resourceStateConflict(ResourceStateConflictException e,
+                                                                HttpServletRequest request) {
         StandardError err = new StandardError();
         err.setTimestamp(Instant.now());
-        err.setStatus(HttpStatus.INTERNAL_SERVER_ERROR.value());
-        err.setError("Supplier configuration error");
-        err.setMessage("Não foi possível processar a integração de fornecedores no momento.");
+        err.setStatus(HttpStatus.CONFLICT.value());
+        err.setError("Conflict");
+        err.setMessage(e.getMessage());
         err.setPath(request.getRequestURI());
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(err);
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(err);
+    }
+
+    @ExceptionHandler({ObjectOptimisticLockingFailureException.class, OptimisticLockException.class})
+    public ResponseEntity<StandardError> optimisticLockingFailure(Exception e,
+                                                                   HttpServletRequest request) {
+        StandardError err = new StandardError();
+        err.setTimestamp(Instant.now());
+        err.setStatus(HttpStatus.CONFLICT.value());
+        err.setError("Conflict");
+        err.setMessage("The resource was modified concurrently. Please retry the operation.");
+        err.setPath(request.getRequestURI());
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(err);
     }
 
 }

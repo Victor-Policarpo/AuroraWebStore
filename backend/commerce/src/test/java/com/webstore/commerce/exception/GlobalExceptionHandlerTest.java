@@ -5,10 +5,12 @@ import com.webstore.commerce.exception.errors.ExternalApiAuthenticationException
 import com.webstore.commerce.exception.errors.ExternalApiException;
 import com.webstore.commerce.exception.errors.ExternalApiRateLimitException;
 import com.webstore.commerce.exception.errors.ResourceNotFoundException;
-import com.webstore.commerce.exception.errors.SupplierConfigurationException;
+import com.webstore.commerce.exception.errors.ResourceStateConflictException;
+import jakarta.persistence.OptimisticLockException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -90,14 +92,35 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("Should map supplier configuration failures to 500")
-    void mapsSupplierConfigurationFailureToInternalServerError() throws Exception {
-        mockMvc.perform(get("/test/supplier-configuration"))
-                .andExpect(status().isInternalServerError())
-                .andExpect(jsonPath("$.status").value(500))
-                .andExpect(jsonPath("$.error").value("Supplier configuration error"))
-                .andExpect(jsonPath("$.message")
-                        .value("Não foi possível processar a integração de fornecedores no momento."));
+    @DisplayName("Should map state conflicts to 409")
+    void mapsStateConflictToConflictStatus() throws Exception {
+        mockMvc.perform(get("/test/state-conflict"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.error").value("Conflict"))
+                .andExpect(jsonPath("$.message").value("OUT_OF_STOCK is derived from supplier availability"));
+    }
+
+    @Test
+    @DisplayName("Should map Spring optimistic locking failures to 409")
+    void mapsSpringOptimisticLockingFailureToConflictStatus() throws Exception {
+        mockMvc.perform(get("/test/optimistic-lock-spring"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.error").value("Conflict"))
+                .andExpect(jsonPath("$.message").value("The resource was modified concurrently. Please retry the operation."))
+                .andExpect(jsonPath("$.path").value("/test/optimistic-lock-spring"));
+    }
+
+    @Test
+    @DisplayName("Should map JPA optimistic locking failures to 409")
+    void mapsJpaOptimisticLockExceptionToConflictStatus() throws Exception {
+        mockMvc.perform(get("/test/optimistic-lock-jpa"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.error").value("Conflict"))
+                .andExpect(jsonPath("$.message").value("The resource was modified concurrently. Please retry the operation."))
+                .andExpect(jsonPath("$.path").value("/test/optimistic-lock-jpa"));
     }
 
     @RestController
@@ -133,9 +156,19 @@ class GlobalExceptionHandlerTest {
             throw new BadRequestException("Product type is inactive");
         }
 
-        @GetMapping("/test/supplier-configuration")
-        void supplierConfiguration() {
-            throw new SupplierConfigurationException("No client configured");
+        @GetMapping("/test/state-conflict")
+        void stateConflict() {
+            throw new ResourceStateConflictException("OUT_OF_STOCK is derived from supplier availability");
+        }
+
+        @GetMapping("/test/optimistic-lock-spring")
+        void optimisticLockSpring() {
+            throw new ObjectOptimisticLockingFailureException("Product", "product-1");
+        }
+
+        @GetMapping("/test/optimistic-lock-jpa")
+        void optimisticLockJpa() {
+            throw new OptimisticLockException("Concurrent modification");
         }
     }
 }
