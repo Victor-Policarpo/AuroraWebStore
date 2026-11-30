@@ -94,6 +94,3 @@ A importação IGDB cria o produto em `DRAFT` com `platform`, `region` e `basePr
 
 - [Diagrama e regras do modelo de dados](docs/database_diagram.md)
 
-## Público e objetivo
-
-Este projeto é voltado a demonstrar e evoluir uma arquitetura de backend para comércio digital: da administração do catálogo e integração com metadados de jogos até os componentes de domínio necessários a uma operação de venda de produtos digitais.
