@@ -4,6 +4,8 @@ import com.webstore.commerce.dto.response.IgdbGameSearchResponse;
 import com.webstore.commerce.integration.igdb.dto.IgdbCoverResponse;
 import com.webstore.commerce.integration.igdb.dto.IgdbGameResponse;
 import com.webstore.commerce.integration.igdb.dto.IgdbNamedResponse;
+import com.webstore.commerce.integration.igdb.dto.IgdbGame;
+import com.webstore.commerce.integration.igdb.dto.IgdbExternalGame;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -88,5 +90,24 @@ class IgdbServiceTest {
         when(igdbClient.searchGames("zelda")).thenReturn(List.of(game));
 
         assertEquals(List.of("Adventure"), igdbService.searchGames("zelda").get(0).genres());
+    }
+
+    @Test
+    void extractsSteamUidBySourceAndIgnoresOtherPlatforms() {
+        IgdbGame game = new IgdbGame(1L, "Game", "Summary", null, List.of(), List.of(), List.of(),
+                List.of(), List.of(), List.of(), List.of(
+                new IgdbExternalGame("epic-999", new IgdbNamedResponse("Epic Games Store")),
+                new IgdbExternalGame("111", new IgdbNamedResponse("Steam")),
+                new IgdbExternalGame("222", new IgdbNamedResponse("GOG"))));
+        assertEquals(111L, igdbService.mapToResponse(game).steamAppId());
+    }
+
+    @Test
+    void leavesSteamIdNullWhenOnlyNonSteamSourcesOrInvalidSteamUidExist() {
+        IgdbGame game = new IgdbGame(1L, "Game", "Summary", null, List.of(), List.of(), List.of(),
+                List.of(), List.of(), List.of(), List.of(
+                new IgdbExternalGame("not-a-number", new IgdbNamedResponse("Steam")),
+                new IgdbExternalGame("777", new IgdbNamedResponse("GOG"))));
+        assertNull(igdbService.mapToResponse(game).steamAppId());
     }
 }
