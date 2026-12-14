@@ -38,6 +38,13 @@ jobs:
           cache: 'maven'
           cache-dependency-path: ./backend/commerce/pom.xml
 
+      - name: Generate temporary RSA keys for JWT
+        run: |
+          mkdir -p src/main/resources
+          openssl genrsa -out src/main/resources/app.key 2048
+          openssl rsa -in src/main/resources/app.key -pubout -out src/main/resources/app.pub
+          ls -la src/main/resources/
+
       - name: Run unit & integration tests
         env:
           DB_URL: ${{ secrets.DB_URL }}
@@ -53,8 +60,3 @@ jobs:
           IGDB_CLIENT_ID: ${{ secrets.IGDB_CLIENT_ID }}
           IGDB_CLIENT_SECRET: ${{ secrets.IGDB_CLIENT_SECRET }}
         run: mvn test
-        
-      - name: Generate temporary RSA keys for JWT
-        run: |
-          openssl genrsa -out src/main/resources/app.key 2048
-          openssl rsa -in src/main/resources/app.key -pubout -out src/main/resources/app.pub
