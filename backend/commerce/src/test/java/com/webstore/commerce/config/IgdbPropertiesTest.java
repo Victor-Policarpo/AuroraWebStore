@@ -9,6 +9,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.core.env.StandardEnvironment;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
@@ -126,33 +127,38 @@ class IgdbPropertiesTest {
     @Test
     @DisplayName("Should bind and validate the configuration at startup")
     void SpringRejectsInvalidConfigurationAtStartup() {
-        new ApplicationContextRunner()
-                .withUserConfiguration(PropertiesConfiguration.class)
+        contextRunner()
                 .withPropertyValues(
                         "igdb.api.base-url=https://api.igdb.com/v4",
                         "igdb.auth.url=https://id.twitch.tv/oauth2/token",
                         "igdb.search.limit=25")
                 .run(context -> assertThat(context).hasNotFailed());
 
-        new ApplicationContextRunner()
-                .withUserConfiguration(PropertiesConfiguration.class)
-                .withPropertyValues("igdb.auth.url=https://id.twitch.tv/oauth2/token")
+        contextRunner()
+                .withPropertyValues(
+                        "igdb.api.base-url=",
+                        "igdb.auth.url=https://id.twitch.tv/oauth2/token")
                 .run(context -> assertThat(context).hasFailed());
 
-        new ApplicationContextRunner()
-                .withUserConfiguration(PropertiesConfiguration.class)
+        contextRunner()
                 .withPropertyValues(
                         "igdb.api.base-url=ftp://api.igdb.com/v4",
                         "igdb.auth.url=https://id.twitch.tv/oauth2/token")
                 .run(context -> assertThat(context).hasFailed());
 
-        new ApplicationContextRunner()
-                .withUserConfiguration(PropertiesConfiguration.class)
+        contextRunner()
                 .withPropertyValues(
                         "igdb.api.base-url=https://api.igdb.com/v4",
                         "igdb.auth.url=https://id.twitch.tv/oauth2/token",
                         "igdb.search.limit=0")
                 .run(context -> assertThat(context).hasFailed());
+    }
+
+    private ApplicationContextRunner contextRunner() {
+        return new ApplicationContextRunner()
+                .withInitializer(context -> context.getEnvironment().getPropertySources()
+                        .remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME))
+                .withUserConfiguration(PropertiesConfiguration.class);
     }
 
     @EnableConfigurationProperties(IgdbProperties.class)
